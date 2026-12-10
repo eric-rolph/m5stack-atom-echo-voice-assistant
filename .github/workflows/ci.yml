@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-c-tests:
+    name: Host C Unit Tests (GCC -Wall -Wextra -Werror)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile and run audio_utils C unit tests
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -O2 tests/test_audio_utils.c -o /tmp/test_audio_utils
+          /tmp/test_audio_utils

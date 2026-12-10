@@ -27,7 +27,12 @@ This project is configured specifically for the **M5Stack ATOM Echo** smart spea
 - Wi-Fi/Bluetooth: ESP32-PICO-D4 (240MHz, 320KB SRAM)
 
 ## Usage
-1. Provide your Wi-Fi credentials and OpenAI API Key in `main.c`.
-2. Build and flash the firmware using ESP-IDF v5.5+.
-3. Once booted, the device will connect to Wi-Fi and directly to the OpenAI WebSocket.
-4. The assistant will proactively greet you. Start speaking naturally!
+1. Configure your Wi-Fi SSID, password, and OpenAI API key via `idf.py menuconfig` (`main/Kconfig.projbuild`).
+2. Build and flash the firmware using ESP-IDF v5.5+: `idf.py build flash monitor`.
+3. Once booted, the device connects to Wi-Fi and opens a TLS WebSocket directly to the OpenAI Realtime API.
+4. The assistant proactively greets you — start speaking naturally!
+
+## Host Unit Tests
+```bash
+gcc -std=c11 -Wall -Wextra -Werror -O2 tests/test_audio_utils.c -o test_audio_utils && ./test_audio_utils
+```

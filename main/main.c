@@ -15,6 +15,7 @@
 #include "esp_websocket_client.h"
 #include "esp_crt_bundle.h"
 #include "mbedtls/base64.h"
+#include "audio_utils.h"
 
 static const char *TAG = "atom_echo";
 
@@ -190,6 +191,7 @@ void audio_init_spk(void) {
 #define MAX_WS_RX_BUF 40960
 static char ws_rx_buf[MAX_WS_RX_BUF];
 static size_t ws_rx_len = 0;
+static bool ws_rx_overflow = false;
 static uint8_t decode_buf[30720];
 
 static void websocket_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data)
@@ -216,16 +218,25 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
             
         case WEBSOCKET_EVENT_DATA:
             if (data->op_code == 1 || data->op_code == 0) { // Text frame or continuation
-                if (data->payload_offset == 0) ws_rx_len = 0;
+                if (data->payload_offset == 0) {
+                    ws_rx_len = 0;
+                    ws_rx_overflow = false;
+                }
                 
-                if (ws_rx_len + data->data_len < MAX_WS_RX_BUF) {
+                if (!ws_rx_overflow && ws_rx_len + data->data_len < MAX_WS_RX_BUF) {
                     memcpy(ws_rx_buf + ws_rx_len, data->data_ptr, data->data_len);
                     ws_rx_len += data->data_len;
                 } else {
-                    ESP_LOGE(TAG, "WS rx buffer overflow! Dropping data. data_len=%d, rx_len=%d", data->data_len, ws_rx_len);
+                    ws_rx_overflow = true;
+                    ESP_LOGE(TAG, "WS rx buffer overflow! Dropping frame. data_len=%d, rx_len=%zu", data->data_len, ws_rx_len);
                 }
                 
                 if (data->payload_offset + data->data_len == data->payload_len) {
+                    if (ws_rx_overflow) {
+                        ws_rx_len = 0;
+                        ws_rx_overflow = false;
+                        break;
+                    }
                     ws_rx_buf[ws_rx_len] = '\0';
                     char *payload = ws_rx_buf;
                     
@@ -236,42 +247,33 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
                             audio_init_spk();
                         }
                         
-                        char *delta_key = strstr(payload, "\"delta\"");
-                        if (delta_key) {
-                            char *delta_start = strchr(delta_key + 7, '"');
-                            if (delta_start) {
-                                delta_start++;
-                                char *delta_end = strchr(delta_start, '"');
-                                if (delta_end) {
-                                    *delta_end = '\0';
-                                    size_t decoded_len = 0;
-                                    int err = mbedtls_base64_decode(decode_buf, sizeof(decode_buf), &decoded_len, (const unsigned char*)delta_start, strlen(delta_start));
-                                    if (err != 0) {
-                                        ESP_LOGE(TAG, "Base64 decode error: %d, len: %d", err, strlen(delta_start));
-                                    }
-                                    
-                                    if (tx_chan && decoded_len > 0) {
-                                        i2s_busy = true;
-                                        int16_t* in_samples = (int16_t*)decode_buf;
-                                        int num_samples = decoded_len / 2;
-                                        int chunk_samples = 2048; // 2048 mono samples -> 8192 bytes stereo
-                                        int16_t *spk_buf_16 = (int16_t*)spk_buf;
-                                        
-                                        for (int i = 0; i < num_samples; i += chunk_samples) {
-                                            int samples_to_process = (num_samples - i > chunk_samples) ? chunk_samples : (num_samples - i);
-                                            for (int j = 0; j < samples_to_process; j++) {
-                                                int32_t val = in_samples[i + j] * 4; // Increased gain from 2 to 4 to improve volume
-                                                if (val > 32767) val = 32767;
-                                                if (val < -32768) val = -32768;
-                                                spk_buf_16[j * 2] = (int16_t)val;
-                                                spk_buf_16[j * 2 + 1] = (int16_t)val;
-                                            }
-                                            size_t written = 0;
-                                            i2s_channel_write(tx_chan, spk_buf, samples_to_process * 4, &written, portMAX_DELAY);
-                                        }
-                                        i2s_busy = false;
-                                    }
+                        const char *delta_start = NULL;
+                        size_t delta_len = 0;
+                        if (atom_echo_extract_json_delta(payload, &delta_start, &delta_len) && delta_len > 0) {
+                            size_t decoded_len = 0;
+                            int err = mbedtls_base64_decode(
+                                decode_buf,
+                                sizeof(decode_buf),
+                                &decoded_len,
+                                (const unsigned char *)delta_start,
+                                delta_len
+                            );
+                            if (err != 0) {
+                                ESP_LOGE(TAG, "Base64 decode error: %d, len: %zu", err, delta_len);
+                            } else if (tx_chan && decoded_len > 0) {
+                                i2s_busy = true;
+                                const int16_t *in_samples = (const int16_t *)decode_buf;
+                                size_t num_samples = decoded_len / 2;
+                                size_t chunk_samples = 2048; // 2048 mono samples -> 8192 bytes stereo
+                                int16_t *spk_buf_16 = (int16_t *)spk_buf;
+                                
+                                for (size_t i = 0; i < num_samples; i += chunk_samples) {
+                                    size_t samples_to_process = (num_samples - i > chunk_samples) ? chunk_samples : (num_samples - i);
+                                    atom_echo_pcm_mono_to_stereo_gain(in_samples + i, spk_buf_16, samples_to_process, 4);
+                                    size_t written = 0;
+                                    i2s_channel_write(tx_chan, spk_buf, samples_to_process * 4, &written, portMAX_DELAY);
                                 }
+                                i2s_busy = false;
                             }
                         }
                     } else if (strstr(payload, "\"type\":\"response.output_audio.done\"") != NULL ||
@@ -310,7 +312,7 @@ void audio_record_task(void *pvParameters)
                 base64_buf[base64_len] = '\0';
                 
                 int len = snprintf(json_buf, sizeof(json_buf), "{\"type\":\"input_audio_buffer.append\",\"audio\":\"%s\"}", base64_buf);
-                if (len > 0) {
+                if (len > 0 && (size_t)len < sizeof(json_buf)) {
                     esp_websocket_client_send_text(ws_client, json_buf, len, portMAX_DELAY);
                 }
             }
