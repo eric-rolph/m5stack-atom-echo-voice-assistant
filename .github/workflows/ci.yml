@@ -10,15 +10,40 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   host-c-tests:
-    name: Host C Unit Tests (GCC -Wall -Wextra -Werror)
+    name: Host C Unit Tests & Secret Hygiene (ASan + UBSan)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Compile and run audio_utils C unit tests
+      - name: Compile and run audio_utils C unit tests with sanitizers
         run: |
-          gcc -std=c11 -Wall -Wextra -Werror -O2 tests/test_audio_utils.c -o /tmp/test_audio_utils
+          gcc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-omit-frame-pointer tests/test_audio_utils.c -o /tmp/test_audio_utils
           /tmp/test_audio_utils
+
+      - name: Secret hygiene check
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          secret_pat = re.compile(r"sk-(proj-)?[A-Za-z0-9_-]{24,}")
+          for f in root.rglob("*"):
+              if ".git" in f.parts or "managed_components" in f.parts or not f.is_file():
+                  continue
+              if f.suffix in (".c", ".cpp", ".h", ".hpp", ".py", ".md", ".ini", ".yml", ".yaml", ".json", ".defaults"):
+                  txt = f.read_text(encoding="utf-8", errors="ignore")
+                  if secret_pat.search(txt):
+                      print("ERROR: Potential OpenAI API key detected in", f)
+                      sys.exit(1)
+          print("Secret hygiene checks passed!")
+          PY

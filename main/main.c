@@ -189,9 +189,15 @@ void audio_init_spk(void) {
 }
 
 #define MAX_WS_RX_BUF 40960
+#define WS_AUDIO_SEND_TIMEOUT_MS 50
+#define WS_CTRL_SEND_TIMEOUT_MS  2000
 static char ws_rx_buf[MAX_WS_RX_BUF];
-static size_t ws_rx_len = 0;
-static bool ws_rx_overflow = false;
+static atom_echo_ws_rx_t ws_rx = {
+    .buf = ws_rx_buf,
+    .capacity = sizeof(ws_rx_buf),
+    .len = 0,
+    .receiving_text = false,
+};
 static uint8_t decode_buf[30720];
 
 static void websocket_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data)
@@ -200,15 +206,18 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
     switch (event_id) {
         case WEBSOCKET_EVENT_CONNECTED:
             ESP_LOGI(TAG, "WEBSOCKET_EVENT_CONNECTED");
+            atom_echo_ws_rx_reset(&ws_rx);
             ws_connected = true;
             
             const char* initial_greeting = "{\"type\":\"response.create\",\"response\":{\"instructions\":\"Greet the user warmly and introduce yourself as their ATOM Echo Voice Assistant. Say you are ready to help.\"}}";
-            esp_websocket_client_send_text(ws_client, initial_greeting, strlen(initial_greeting), portMAX_DELAY);
+            esp_websocket_client_send_text(ws_client, initial_greeting, strlen(initial_greeting), pdMS_TO_TICKS(WS_CTRL_SEND_TIMEOUT_MS));
             break;
             
         case WEBSOCKET_EVENT_DISCONNECTED:
+        case WEBSOCKET_EVENT_CLOSED:
             ESP_LOGI(TAG, "WEBSOCKET_EVENT_DISCONNECTED");
             ws_connected = false;
+            atom_echo_ws_rx_reset(&ws_rx);
             if (is_speaking) {
                 is_speaking = false;
                 while (i2s_busy) vTaskDelay(pdMS_TO_TICKS(10));
@@ -217,27 +226,26 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
             break;
             
         case WEBSOCKET_EVENT_DATA:
-            if (data->op_code == 1 || data->op_code == 0) { // Text frame or continuation
-                if (data->payload_offset == 0) {
-                    ws_rx_len = 0;
-                    ws_rx_overflow = false;
+            if (!data) {
+                break;
+            }
+            {
+                size_t msg_len = 0;
+                atom_echo_ws_rx_status_t status = atom_echo_ws_rx_feed(
+                    &ws_rx,
+                    data->op_code,
+                    data->data_ptr,
+                    data->data_len,
+                    data->payload_offset,
+                    data->payload_len,
+                    data->fin,
+                    &msg_len
+                );
+                if (status == ATOM_ECHO_WS_RX_OVERFLOW) {
+                    ESP_LOGE(TAG, "WS rx buffer overflow! Dropping frame. data_len=%d", data->data_len);
+                    break;
                 }
-                
-                if (!ws_rx_overflow && ws_rx_len + data->data_len < MAX_WS_RX_BUF) {
-                    memcpy(ws_rx_buf + ws_rx_len, data->data_ptr, data->data_len);
-                    ws_rx_len += data->data_len;
-                } else {
-                    ws_rx_overflow = true;
-                    ESP_LOGE(TAG, "WS rx buffer overflow! Dropping frame. data_len=%d, rx_len=%zu", data->data_len, ws_rx_len);
-                }
-                
-                if (data->payload_offset + data->data_len == data->payload_len) {
-                    if (ws_rx_overflow) {
-                        ws_rx_len = 0;
-                        ws_rx_overflow = false;
-                        break;
-                    }
-                    ws_rx_buf[ws_rx_len] = '\0';
+                if (status == ATOM_ECHO_WS_RX_COMPLETE && msg_len > 0) {
                     char *payload = ws_rx_buf;
                     
                     if (strstr(payload, "response.output_audio.delta")) {
@@ -307,13 +315,17 @@ void audio_record_task(void *pvParameters)
             esp_err_t err = i2s_channel_read(rx_chan, mic_buf, AUDIO_CHUNK_SIZE, &bytes_read, pdMS_TO_TICKS(50));
             i2s_busy = false;
             
-            if (err == ESP_OK && bytes_read > 0 && !is_speaking) {
-                mbedtls_base64_encode(base64_buf, sizeof(base64_buf), &base64_len, mic_buf, bytes_read);
+            if (err == ESP_OK && bytes_read > 0 && ws_connected && !is_speaking) {
+                int b64_err = mbedtls_base64_encode(base64_buf, sizeof(base64_buf), &base64_len, mic_buf, bytes_read);
+                if (b64_err != 0 || base64_len >= sizeof(base64_buf)) {
+                    ESP_LOGE(TAG, "Base64 encode error: %d", b64_err);
+                    continue;
+                }
                 base64_buf[base64_len] = '\0';
                 
                 int len = snprintf(json_buf, sizeof(json_buf), "{\"type\":\"input_audio_buffer.append\",\"audio\":\"%s\"}", base64_buf);
                 if (len > 0 && (size_t)len < sizeof(json_buf)) {
-                    esp_websocket_client_send_text(ws_client, json_buf, len, portMAX_DELAY);
+                    esp_websocket_client_send_text(ws_client, json_buf, len, pdMS_TO_TICKS(WS_AUDIO_SEND_TIMEOUT_MS));
                 }
             }
         } else {
@@ -338,18 +350,35 @@ void app_main(void)
 
     // Init Audio in Mic Mode
     audio_init_mic();
+
+    if (strlen(CONFIG_OPENAI_API_KEY) == 0) {
+        ESP_LOGE(TAG, "CONFIG_OPENAI_API_KEY is empty! Set it via idf.py menuconfig.");
+        return;
+    }
     
     // Configure WebSocket to OpenAI
     esp_websocket_client_config_t ws_cfg = {
         .uri = "wss://api.openai.com/v1/realtime?model=gpt-realtime-mini",
         .crt_bundle_attach = esp_crt_bundle_attach,
         .buffer_size = 8192,
+        .network_timeout_ms = 30000,
+        .reconnect_timeout_ms = 5000,
     };
     
     ws_client = esp_websocket_client_init(&ws_cfg);
+    if (!ws_client) {
+        ESP_LOGE(TAG, "Failed to initialize WebSocket client");
+        return;
+    }
     
     char auth_header[256];
-    snprintf(auth_header, sizeof(auth_header), "Bearer %s", CONFIG_OPENAI_API_KEY);
+    int auth_len = snprintf(auth_header, sizeof(auth_header), "Bearer %s", CONFIG_OPENAI_API_KEY);
+    if (auth_len <= 0 || (size_t)auth_len >= sizeof(auth_header)) {
+        ESP_LOGE(TAG, "Authorization header too long or invalid");
+        esp_websocket_client_destroy(ws_client);
+        ws_client = NULL;
+        return;
+    }
     esp_websocket_client_append_header(ws_client, "Authorization", auth_header);
     
     esp_websocket_register_events(ws_client, WEBSOCKET_EVENT_ANY, websocket_event_handler, (void *)ws_client);
