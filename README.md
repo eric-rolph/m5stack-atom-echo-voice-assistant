@@ -1,38 +1,45 @@
-# M5Stack ATOM Echo Voice Assistant (Direct-to-OpenAI Bare-Metal)
+# M5Stack ATOM Echo Voice Assistant
 
-A highly optimized, bare-metal OpenAI Realtime voice assistant built specifically for the [M5Stack ATOM Echo](https://docs.m5stack.com/en/atom/atomecho).
+Bare-metal ESP-IDF C firmware that connects an [M5Stack ATOM Echo](https://docs.m5stack.com/en/atom/atomecho) directly to the OpenAI Realtime API over TLS WebSockets, with no proxy or companion server.
 
-## Why this project is unique
+## Hardware Constraints and Architecture
 
-While several other popular ESP32 voice assistant projects rely on intermediate servers or frameworks, this project takes a **pure bare-metal, direct-connection** approach:
+The ATOM Echo runs on an ESP32-PICO-D4 with 320 KB of internal SRAM and no external PSRAM, which shapes every part of the firmware:
 
-*   **No Proxies or Edge Servers:** Unlike projects that use custom Node.js/LangChain server proxies or rely on Deno Edge / Cloudflare workers, this firmware connects **directly to the OpenAI Realtime API via Secure WebSockets**.
-*   **Pure ESP-IDF (No Arduino or ESPHome):** Unlike projects that rely on ESPHome connecting to a Home Assistant server or use the Arduino framework, this is a pure ESP-IDF C application. This allows for deep hardware and memory optimization.
-*   **Extreme Memory Optimization:** The ATOM Echo features a tiny 320KB internal RAM without external PSRAM. This firmware is hyper-optimized to decode large Base64 audio chunks directly into I2S DMA buffers without triggering heap fragmentation or TLS memory exhaustion.
-*   **Shared I2S/PDM Pin Wrangling:** The ATOM Echo shares a single pin (`GPIO33`) for both the PDM microphone clock and the I2S speaker word-select. This project implements seamless, real-time driver multiplexing to switch between listening and speaking modes on the fly.
+- **Direct WSS connection**: Uses `esp_websocket_client` and `esp_crt_bundle` to connect straight to `wss://api.openai.com/v1/realtime?model=gpt-realtime-mini` without a Node.js, Edge Worker, or Home Assistant intermediary.
+- **Pure ESP-IDF (C)**: Written directly against ESP-IDF drivers (`i2s_pdm`, `i2s_std`, FreeRTOS, mbedTLS) with no Arduino or ESPHome layer.
+- **Static audio and WebSocket buffers**: Pre-allocates fixed buffers for WebSocket RX (`40 KB`), Base64 decoding (`30 KB`), speaker stereo conversion (`8 KB`), and mic capture (`2 KB`) so incoming `response.output_audio.delta` payloads decode and stream to I2S DMA without heap fragmentation or TLS out-of-memory failures.
+- **Shared `GPIO33` multiplexing**: On the ATOM Echo, `GPIO33` serves as both the PDM microphone clock and the I2S speaker word-select. The firmware runs half-duplex, tearing down and reinitializing the I2S channel when switching between microphone capture and speaker playback.
 
-This makes the repository an excellent reference for anyone looking to build independent, serverless voice agents on severely resource-constrained IoT devices.
+## Capabilities
 
-## Features
-- Real-time audio streaming (24kHz PCM16) via Secure WebSockets directly to the OpenAI Realtime API (`gpt-realtime-mini`).
-- Low-latency voice activation and continuous listening.
-- Advanced jitter and buffer underrun protection.
-- Audio output playback via the internal NS4168 I2S speaker.
-- Simple Wi-Fi connectivity and automatic TLS reconnection.
+- Streams 24 kHz 16-bit PCM audio over TLS WebSockets to `gpt-realtime-mini`.
+- Reassembles fragmented WebSocket frames and decodes Base64 audio chunks via mbedTLS.
+- Converts mono 24 kHz audio to stereo for the NS4168 I2S amplifier using a 12-descriptor DMA ring (`512` frames per descriptor) to absorb network jitter.
+- Automatically reconnects Wi-Fi and TLS WebSocket sessions on drop, and prompts an initial greeting on connect.
 
-## Hardware Support
-This project is configured specifically for the **M5Stack ATOM Echo** smart speaker:
-- Microphone: SPM1423 PDM Mic (CLK: GPIO33, DAT: GPIO23)
-- Speaker: NS4168 I2S Amp (BCK: GPIO19, WS: GPIO33, DAT: GPIO22)
-- Wi-Fi/Bluetooth: ESP32-PICO-D4 (240MHz, 320KB SRAM)
+## Hardware Pinout
 
-## Usage
+Configured for the **M5Stack ATOM Echo** (ESP32-PICO-D4, 240 MHz, 320 KB SRAM):
+
+- **Microphone (SPM1423 PDM)**: CLK `GPIO33`, DATA `GPIO23`
+- **Speaker (NS4168 I2S)**: BCK `GPIO19`, WS `GPIO33`, DATA `GPIO22`
+- **Button**: `GPIO39`
+- **RGB LED**: `GPIO27`
+
+## Build and Flash
+
 1. Configure your Wi-Fi SSID, password, and OpenAI API key via `idf.py menuconfig` (`main/Kconfig.projbuild`).
-2. Build and flash the firmware using ESP-IDF v5.5+: `idf.py build flash monitor`.
-3. Once booted, the device connects to Wi-Fi and opens a TLS WebSocket directly to the OpenAI Realtime API.
-4. The assistant proactively greets you — start speaking naturally!
+2. Build and flash using ESP-IDF v5.5+:
+
+```bash
+idf.py build flash monitor
+```
+
+3. On boot, the device joins Wi-Fi, opens a TLS WebSocket to the OpenAI Realtime API, and plays an initial greeting. Speak after playback finishes and the firmware switches `GPIO33` back to microphone mode.
 
 ## Host Unit Tests
+
 ```bash
 gcc -std=c11 -Wall -Wextra -Werror -O2 tests/test_audio_utils.c -o test_audio_utils && ./test_audio_utils
 ```
