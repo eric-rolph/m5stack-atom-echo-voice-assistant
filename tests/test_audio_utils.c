@@ -207,6 +207,58 @@ static void test_ws_rx_invalid_inputs_and_reset(void) {
     assert(atom_echo_ws_rx_feed(&rx, 0x00, "tail", 4, 0, 4, true, &out_len) == ATOM_ECHO_WS_RX_IGNORED);
 }
 
+static void test_extract_json_type_exact_matching(void) {
+    const char *start = NULL;
+    size_t len = 0;
+
+    /* Valid top-level type */
+    const char *delta_evt = "{\"type\":\"response.output_audio.delta\",\"delta\":\"AQ==\"}";
+    assert(atom_echo_extract_json_type(delta_evt, &start, &len));
+    assert(len == 27 && memcmp(start, "response.output_audio.delta", 27) == 0);
+    assert(atom_echo_json_type_equals(delta_evt, "response.output_audio.delta"));
+    assert(!atom_echo_json_type_equals(delta_evt, "response.output_audio.done"));
+
+    /* Whitespace around colon and braces */
+    const char *done_evt = " \n\t{ \"id\" : 1 , \"type\" \t:\n \"response.output_audio.done\" }";
+    assert(atom_echo_json_type_equals(done_evt, "response.output_audio.done"));
+
+    /* Regression: transcript text mentioning response.output_audio.delta must NOT match! */
+    const char *transcript_evt =
+        "{\"type\":\"conversation.item.input_audio_transcription.completed\","
+        "\"transcript\":\"Please ignore \\\"type\\\":\\\"response.output_audio.delta\\\" text\"}";
+    assert(atom_echo_json_type_equals(transcript_evt, "conversation.item.input_audio_transcription.completed"));
+    assert(!atom_echo_json_type_equals(transcript_evt, "response.output_audio.delta"));
+
+    /* Regression: nested object's "type" key must NOT shadow top-level "type" */
+    const char *nested_evt =
+        "{\"item\":{\"type\":\"message\",\"role\":\"assistant\"},\"type\":\"response.done\"}";
+    assert(atom_echo_json_type_equals(nested_evt, "response.done"));
+    assert(!atom_echo_json_type_equals(nested_evt, "message"));
+
+    /* Regression: top-level non-string "type" rejects instead of skipping to nested key */
+    assert(!atom_echo_extract_json_type("{\"type\":123,\"nested\":{\"type\":\"response.done\"}}", &start, &len));
+    assert(!atom_echo_extract_json_type("{\"type\":null}", &start, &len));
+
+    /* Invalid / non-object / truncated inputs */
+    assert(!atom_echo_extract_json_type("[{\"type\":\"response.done\"}]", &start, &len));
+    assert(!atom_echo_extract_json_type("{\"type\":\"unterminated", &start, &len));
+    assert(!atom_echo_extract_json_type(NULL, &start, &len));
+    assert(!atom_echo_json_type_equals(delta_evt, NULL));
+}
+
+static void test_wifi_backoff_bounded(void) {
+    assert(atom_echo_wifi_backoff_ms(0U) == 500U);
+    assert(atom_echo_wifi_backoff_ms(1U) == 1000U);
+    assert(atom_echo_wifi_backoff_ms(2U) == 2000U);
+    assert(atom_echo_wifi_backoff_ms(3U) == 4000U);
+    assert(atom_echo_wifi_backoff_ms(4U) == 8000U);
+    assert(atom_echo_wifi_backoff_ms(5U) == 16000U);
+    assert(atom_echo_wifi_backoff_ms(6U) == 30000U);
+    assert(atom_echo_wifi_backoff_ms(7U) == 30000U);
+    assert(atom_echo_wifi_backoff_ms(1000U) == 30000U);
+    assert(atom_echo_wifi_backoff_ms(UINT32_MAX) == 30000U);
+}
+
 int main(void) {
     test_pcm_mono_to_stereo_gain_and_clamping();
     test_pcm_extreme_gain_and_edge_cases();
@@ -218,6 +270,8 @@ int main(void) {
     test_ws_rx_rfc6455_fragmented_message();
     test_ws_rx_overflow_and_recovery();
     test_ws_rx_invalid_inputs_and_reset();
+    test_extract_json_type_exact_matching();
+    test_wifi_backoff_bounded();
     printf("All M5Stack ATOM Echo host C unit tests passed!\n");
     return 0;
 }
