@@ -191,4 +191,114 @@ static inline atom_echo_ws_rx_status_t atom_echo_ws_rx_feed(
     return ATOM_ECHO_WS_RX_INCOMPLETE;
 }
 
+static inline uint32_t atom_echo_wifi_backoff_ms(uint32_t retry_count) {
+    const uint32_t max_backoff_ms = 30000U;
+    const uint32_t base_backoff_ms = 500U;
+    if (retry_count >= 6U) {
+        return max_backoff_ms;
+    }
+    uint32_t delay = base_backoff_ms << retry_count;
+    return (delay > max_backoff_ms) ? max_backoff_ms : delay;
+}
+
+static inline const char *atom_echo_skip_json_ws(const char *p) {
+    while (atom_echo_is_json_ws(*p)) {
+        p++;
+    }
+    return p;
+}
+
+static inline const char *atom_echo_scan_json_string(const char *quote_start) {
+    if (!quote_start || *quote_start != '"') {
+        return NULL;
+    }
+    const char *p = quote_start + 1;
+    while (*p != '\0') {
+        if (*p == '\\') {
+            p++;
+            if (*p == '\0') {
+                return NULL;
+            }
+            p++;
+            continue;
+        }
+        if (*p == '"') {
+            return p;
+        }
+        p++;
+    }
+    return NULL;
+}
+
+/**
+ * Extract the string value of the top-level `"type"` key from a JSON object
+ * without heap allocation or mutating the input buffer.
+ */
+static inline bool atom_echo_extract_json_type(
+    const char *json_payload,
+    const char **out_start,
+    size_t *out_len
+) {
+    if (!json_payload || !out_start || !out_len) {
+        return false;
+    }
+    const char *p = atom_echo_skip_json_ws(json_payload);
+    if (*p != '{') {
+        return false;
+    }
+
+    int depth = 0;
+    while (*p != '\0') {
+        char c = *p;
+        if (c == '{' || c == '[') {
+            depth++;
+            p++;
+        } else if (c == '}' || c == ']') {
+            depth--;
+            p++;
+            if (depth <= 0) {
+                break;
+            }
+        } else if (c == '"') {
+            const char *end_quote = atom_echo_scan_json_string(p);
+            if (!end_quote) {
+                return false;
+            }
+            size_t str_len = (size_t)(end_quote - (p + 1));
+            const char *after = atom_echo_skip_json_ws(end_quote + 1);
+            if (depth == 1 && *after == ':' &&
+                str_len == 4 && memcmp(p + 1, "type", 4) == 0) {
+                const char *val = atom_echo_skip_json_ws(after + 1);
+                if (*val != '"') {
+                    return false;
+                }
+                const char *val_end = atom_echo_scan_json_string(val);
+                if (!val_end) {
+                    return false;
+                }
+                *out_start = val + 1;
+                *out_len = (size_t)(val_end - (val + 1));
+                return true;
+            }
+            p = end_quote + 1;
+        } else {
+            p++;
+        }
+    }
+    return false;
+}
+
+static inline bool atom_echo_json_type_equals(const char *json_payload, const char *expected_type) {
+    if (!json_payload || !expected_type) {
+        return false;
+    }
+    const char *type_start = NULL;
+    size_t type_len = 0;
+    if (!atom_echo_extract_json_type(json_payload, &type_start, &type_len)) {
+        return false;
+    }
+    size_t expected_len = strlen(expected_type);
+    return type_len == expected_len && memcmp(type_start, expected_type, expected_len) == 0;
+}
+
 #endif /* ATOM_ECHO_AUDIO_UTILS_H */
