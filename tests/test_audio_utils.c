@@ -259,6 +259,42 @@ static void test_wifi_backoff_bounded(void) {
     assert(atom_echo_wifi_backoff_ms(UINT32_MAX) == 30000U);
 }
 
+static void test_find_json_string(void) {
+    const char *value = NULL;
+    size_t len = 0;
+    const char *done = "{\"type\":\"response.done\",\"response\":{\"status\" : \"failed\",\"status_details\":{\"error\":null}}}";
+    assert(atom_echo_find_json_string(done, "status", &value, &len));
+    assert(len == 6 && memcmp(value, "failed", 6) == 0);
+
+    /* A longer key that ends or starts with the same letters is not a match */
+    assert(!atom_echo_find_json_string("{\"xstatus\":\"a\",\"status_x\":\"b\"}", "status", &value, &len));
+    /* Text that quotes the key is escaped, so it is not a match either */
+    assert(!atom_echo_find_json_string("{\"text\":\"\\\"status\\\":\\\"failed\\\"\"}", "status", &value, &len));
+    /* A value with the same text as the key */
+    assert(atom_echo_find_json_string("{\"a\":\"status\",\"status\":\"ok\"}", "status", &value, &len));
+    assert(len == 2 && memcmp(value, "ok", 2) == 0);
+    assert(!atom_echo_find_json_string("status\":\"x\"", "status", &value, &len));
+    assert(!atom_echo_find_json_string("{\"status\":null}", "status", &value, &len));
+    assert(!atom_echo_find_json_string("{\"status\":\"cut", "status", &value, &len));
+    assert(!atom_echo_find_json_string(done, "", &value, &len));
+    assert(!atom_echo_find_json_string(NULL, "status", &value, &len));
+}
+
+static void test_tool_result(void) {
+    const char *expected = "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"function_call_output\","
+                           "\"call_id\":\"call_123\",\"output\":\"ok\"}}";
+    char out[256];
+    /* The id is a slice of a longer message */
+    assert(atom_echo_format_tool_result(out, sizeof(out), "call_123\",\"name\"", 8) == strlen(expected));
+    assert(strcmp(out, expected) == 0);
+    assert(atom_echo_format_tool_result(out, strlen(expected) + 1, "call_123", 8) == strlen(expected));
+    assert(atom_echo_format_tool_result(out, strlen(expected), "call_123", 8) == 0);
+    assert(out[0] == '\0');
+    assert(atom_echo_format_tool_result(out, sizeof(out), "call_123", sizeof(out)) == 0);
+    assert(atom_echo_format_tool_result(out, sizeof(out), NULL, 8) == 0);
+    assert(atom_echo_format_tool_result(NULL, 0, "call_123", 8) == 0);
+}
+
 static void test_clock_event(void) {
     char out[512];
     struct tm local;
@@ -305,6 +341,8 @@ int main(void) {
     test_ws_rx_invalid_inputs_and_reset();
     test_extract_json_type_exact_matching();
     test_wifi_backoff_bounded();
+    test_find_json_string();
+    test_tool_result();
     test_clock_event();
     printf("All M5Stack ATOM Echo host C unit tests passed!\n");
     return 0;
