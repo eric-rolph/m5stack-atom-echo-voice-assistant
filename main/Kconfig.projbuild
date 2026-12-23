@@ -18,6 +18,20 @@ menu "M5Stack ATOM Echo Configuration"
         help
             Your OpenAI API Key for the Realtime API.
 
+    config OPENAI_MODEL
+        string "OpenAI model"
+        default "gpt-realtime-2.1"
+        help
+            A model that works with the OpenAI Realtime API. gpt-realtime-2.1 gives the
+            best answers. gpt-realtime-2.1-mini costs about a third as much for speech.
+
+    config OPENAI_VOICE
+        string "OpenAI voice"
+        default "marin"
+        help
+            OpenAI recommends marin and cedar for the best quality. Others are alloy, ash,
+            ballad, coral, echo, sage, shimmer and verse.
+
     config LOCAL_TIMEZONE
         string "Local time zone"
         default "UTC0"

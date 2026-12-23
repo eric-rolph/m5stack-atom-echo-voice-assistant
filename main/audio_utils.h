@@ -41,28 +41,36 @@ static inline bool atom_echo_is_json_ws(char c) {
 }
 
 /**
- * Locate the value slice for `"delta":"<value>"` inside an OpenAI Realtime
- * JSON payload without mutating the input string.
+ * Locate the value slice for the first `"<key>":"<value>"` inside an OpenAI
+ * Realtime JSON payload without mutating the input string.
  *
  * Returns true on match and writes the start pointer and byte length to
  * *out_start and *out_len. Rejects non-string values (e.g. null, numbers).
+ * Meant for values without escaped quotes, such as Base64 audio and status names.
  */
-static inline bool atom_echo_extract_json_delta(
+static inline bool atom_echo_find_json_string(
     const char *json_payload,
+    const char *key,
     const char **out_start,
     size_t *out_len
 ) {
-    if (!json_payload || !out_start || !out_len) {
+    if (!json_payload || !key || !out_start || !out_len) {
         return false;
     }
+    size_t key_len = strlen(key);
     const char *search = json_payload;
-    while ((search = strstr(search, "\"delta\"")) != NULL) {
-        const char *p = search + 7;
+    while (key_len > 0 && (search = strstr(search, key)) != NULL) {
+        const char *p = search + key_len;
+        if (search == json_payload || search[-1] != '"' || *p != '"') {
+            search = p;
+            continue;
+        }
+        p++;
         while (atom_echo_is_json_ws(*p)) {
             p++;
         }
         if (*p != ':') {
-            search += 7;
+            search = p;
             continue;
         }
         p++;
@@ -82,6 +90,15 @@ static inline bool atom_echo_extract_json_delta(
         return true;
     }
     return false;
+}
+
+/** Locate the audio in a `"delta":"<Base64>"` event. */
+static inline bool atom_echo_extract_json_delta(
+    const char *json_payload,
+    const char **out_start,
+    size_t *out_len
+) {
+    return atom_echo_find_json_string(json_payload, "delta", out_start, out_len);
 }
 
 typedef enum {
@@ -329,6 +346,34 @@ static inline size_t atom_echo_format_clock_event(char *out, size_t capacity, co
         "\"content\":[{\"type\":\"input_text\",\"text\":\"The local date and time is now %s. "
         "Use it when the user asks about the date or time.\"}]}}",
         when
+    );
+    if (len <= 0 || (size_t)len >= capacity) {
+        out[0] = '\0';
+        return 0;
+    }
+    return (size_t)len;
+}
+
+/**
+ * Write the event that closes a tool call which needs no reply.
+ *
+ * Returns the length written, or 0 if the event does not fit.
+ */
+static inline size_t atom_echo_format_tool_result(char *out, size_t capacity, const char *call_id, size_t call_id_len) {
+    if (!out || capacity == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!call_id || call_id_len == 0 || call_id_len >= capacity) {
+        return 0;
+    }
+    int len = snprintf(
+        out,
+        capacity,
+        "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"function_call_output\","
+        "\"call_id\":\"%.*s\",\"output\":\"ok\"}}",
+        (int)call_id_len,
+        call_id
     );
     if (len <= 0 || (size_t)len >= capacity) {
         out[0] = '\0';
