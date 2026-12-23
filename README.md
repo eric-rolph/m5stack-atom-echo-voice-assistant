@@ -1,45 +1,79 @@
 # M5Stack ATOM Echo Voice Assistant
 
-Bare-metal ESP-IDF C firmware that connects an [M5Stack ATOM Echo](https://docs.m5stack.com/en/atom/atomecho) directly to the OpenAI Realtime API over TLS WebSockets, with no proxy or companion server.
+Firmware that turns an [M5Stack ATOM Echo](https://docs.m5stack.com/en/atom/atomecho) into a small voice assistant. You talk, OpenAI answers through the built-in speaker, and there is no proxy or companion server to run.
 
-## Hardware Constraints and Architecture
+> [!IMPORTANT]
+> **This is not an offline assistant.** While it is connected, it streams microphone audio to the OpenAI Realtime API all the time, except while it is speaking. There is no wake word, push-to-talk or mute button. Unplug it to stop it.
+>
+> **Your Wi-Fi password and OpenAI API key are built into the firmware.** Use a separate key that you can revoke, and don't share the board or its `build` files.
 
-The ATOM Echo runs on an ESP32-PICO-D4 with 320 KB of internal SRAM and no external PSRAM, which shapes every part of the firmware:
+## What you need
 
-- **Direct WSS connection**: Uses `esp_websocket_client` and `esp_crt_bundle` to connect straight to `wss://api.openai.com/v1/realtime?model=gpt-realtime-mini` without a Node.js, Edge Worker, or Home Assistant intermediary.
-- **Pure ESP-IDF (C)**: Written directly against ESP-IDF drivers (`i2s_pdm`, `i2s_std`, FreeRTOS, mbedTLS) with no Arduino or ESPHome layer.
-- **Static audio and WebSocket buffers**: Pre-allocates fixed buffers for WebSocket RX (`40 KB`), Base64 decoding (`30 KB`), speaker stereo conversion (`8 KB`), and mic capture (`2 KB`) so incoming `response.output_audio.delta` payloads decode and stream to I2S DMA without heap fragmentation or TLS out-of-memory failures.
-- **Shared `GPIO33` multiplexing**: On the ATOM Echo, `GPIO33` serves as both the PDM microphone clock and the I2S speaker word-select. The firmware runs half-duplex, tearing down and reinitializing the I2S channel when switching between microphone capture and speaker playback.
+- An M5Stack ATOM Echo. The microphone and speaker are built in, so there is nothing to wire
+- A USB-C data cable
+- 2.4 GHz Wi-Fi with WPA2 or newer security
+- An OpenAI API key with Realtime API access
+- ESP-IDF v5.5 or later
 
-## Capabilities
+## Build and flash
 
-- Streams 24 kHz 16-bit PCM audio over TLS WebSockets to `gpt-realtime-mini`.
-- Reassembles fragmented WebSocket frames and decodes Base64 audio chunks via mbedTLS.
-- Converts mono 24 kHz audio to stereo for the NS4168 I2S amplifier using a 12-descriptor DMA ring (`512` frames per descriptor) to absorb network jitter.
-- Automatically reconnects Wi-Fi and TLS WebSocket sessions on drop, and prompts an initial greeting on connect.
+1. In an ESP-IDF terminal, open the settings from this folder:
 
-## Hardware Pinout
+   ```bash
+   idf.py menuconfig
+   ```
 
-Configured for the **M5Stack ATOM Echo** (ESP32-PICO-D4, 240 MHz, 320 KB SRAM):
+2. Under **M5Stack ATOM Echo Configuration**, set the Wi-Fi SSID, Wi-Fi password and OpenAI API key. They are saved in `sdkconfig`, which Git ignores. Never commit that file.
+3. Build, flash and watch the log:
 
-- **Microphone (SPM1423 PDM)**: CLK `GPIO33`, DATA `GPIO23`
-- **Speaker (NS4168 I2S)**: BCK `GPIO19`, WS `GPIO33`, DATA `GPIO22`
-- **Button**: `GPIO39`
-- **RGB LED**: `GPIO27`
+   ```bash
+   idf.py build flash monitor
+   ```
 
-## Build and Flash
+When it starts, the device joins Wi-Fi, connects to OpenAI and says hello. Speak after it finishes. It can't hear you while it talks.
 
-1. Configure your Wi-Fi SSID, password, and OpenAI API key via `idf.py menuconfig` (`main/Kconfig.projbuild`).
-2. Build and flash using ESP-IDF v5.5+:
+> [!NOTE]
+> The model, `gpt-realtime-mini`, is set in [`main/main.c`](main/main.c). OpenAI plans to [shut it down on 20 January 2027](https://developers.openai.com/api/docs/deprecations) and names `gpt-realtime-2.1-mini` as its replacement. To switch, change the model in the `.uri` line, then build and flash again.
 
-```bash
-idf.py build flash monitor
-```
+## If something goes wrong
 
-3. On boot, the device joins Wi-Fi, opens a TLS WebSocket to the OpenAI Realtime API, and plays an initial greeting. Speak after playback finishes and the firmware switches `GPIO33` back to microphone mode.
+| What the log says | What to do |
+| --- | --- |
+| `CONFIG_OPENAI_API_KEY is empty!` | Set the key in `menuconfig`, then build and flash again |
+| `WiFi disconnected`, again and again | Check the SSID and password. It keeps trying, waiting up to 30 seconds between attempts |
+| `WEBSOCKET_EVENT_ERROR` | Check that the key is valid and that your OpenAI account can use the model |
+| Connected, but no reply | Wait for the greeting to finish before you speak |
 
-## Host Unit Tests
+## Pins
+
+These connections are inside the ATOM Echo (ESP32-PICO-D4, 240 MHz, 320 KB SRAM).
+
+| Part | Pins |
+| --- | --- |
+| **Microphone** (SPM1423 PDM) | CLK `GPIO33`, DATA `GPIO23` |
+| **Speaker** (NS4168 I2S) | BCK `GPIO19`, WS `GPIO33`, DATA `GPIO22` |
+| **Button** | `GPIO39`, not used by this firmware |
+| **RGB LED** | `GPIO27`, not used by this firmware |
+
+## How it works
+
+The ATOM Echo has 320 KB of internal SRAM and no external PSRAM, which shapes every part of the firmware:
+
+- **Direct connection:** it uses `esp_websocket_client` and `esp_crt_bundle` to connect straight to `wss://api.openai.com/v1/realtime`, with no Node.js, Edge Worker or Home Assistant in between.
+- **Plain ESP-IDF in C:** it is written against the ESP-IDF drivers (`i2s_pdm`, `i2s_std`, FreeRTOS, mbedTLS), with no Arduino or ESPHome layer.
+- **Shared `GPIO33`:** this pin is both the microphone clock and the speaker word-select. The firmware runs half-duplex, which means it listens or speaks but never both. It rebuilds the I2S channel at each switch.
+- **Fixed buffers:** WebSocket receive (`40 KB`), Base64 decoding (`30 KB`), stereo conversion (`8 KB`) and microphone capture (`2 KB`) are set aside at build time. This avoids heap fragmentation and TLS out-of-memory failures.
+- **Audio:** 24 kHz, 16-bit PCM both ways. Replies arrive as Base64 chunks (`response.output_audio.delta`), and mono becomes stereo for the NS4168 amplifier. A ring of 12 DMA descriptors with `512` frames each absorbs network jitter.
+- **Reconnecting:** it restores dropped Wi-Fi and WebSocket connections by itself, and greets you again each time it connects.
+
+## Host unit tests
+
+These check the audio and message helpers on a computer, without the device.
 
 ```bash
 gcc -std=c11 -Wall -Wextra -Werror -O2 tests/test_audio_utils.c -o test_audio_utils && ./test_audio_utils
 ```
+
+## License
+
+MIT License. See [LICENSE](LICENSE).
