@@ -4,7 +4,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 /**
  * Convert mono 16-bit PCM samples to interleaved stereo with integer gain
@@ -299,6 +301,40 @@ static inline bool atom_echo_json_type_equals(const char *json_payload, const ch
     }
     size_t expected_len = strlen(expected_type);
     return type_len == expected_len && memcmp(type_start, expected_type, expected_len) == 0;
+}
+
+/**
+ * Write the Realtime API event that tells the model the local date and time.
+ *
+ * Returns the length written, or 0 if the clock has not been set yet or the
+ * event does not fit.
+ */
+static inline size_t atom_echo_format_clock_event(char *out, size_t capacity, const struct tm *local) {
+    if (!out || capacity == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    /* The clock starts in 1970 and jumps to the real date once SNTP answers */
+    if (!local || local->tm_year < 2026 - 1900) {
+        return 0;
+    }
+    char when[64];
+    if (strftime(when, sizeof(when), "%A, %d %B %Y, %H:%M", local) == 0) {
+        return 0;
+    }
+    int len = snprintf(
+        out,
+        capacity,
+        "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"system\","
+        "\"content\":[{\"type\":\"input_text\",\"text\":\"The local date and time is now %s. "
+        "Use it when the user asks about the date or time.\"}]}}",
+        when
+    );
+    if (len <= 0 || (size_t)len >= capacity) {
+        out[0] = '\0';
+        return 0;
+    }
+    return (size_t)len;
 }
 
 #endif /* ATOM_ECHO_AUDIO_UTILS_H */
