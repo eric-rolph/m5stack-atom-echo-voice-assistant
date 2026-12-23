@@ -235,7 +235,9 @@ void audio_init_spk(void) {
 }
 
 #define MAX_WS_RX_BUF 40960
-#define WS_AUDIO_SEND_TIMEOUT_MS 50
+// A send that times out makes the WebSocket client drop the whole connection, so
+// this has to outlast ordinary Wi-Fi stalls and TCP retransmissions.
+#define WS_AUDIO_SEND_TIMEOUT_MS 5000
 #define WS_CTRL_SEND_TIMEOUT_MS  2000
 static char ws_rx_buf[MAX_WS_RX_BUF];
 static atom_echo_ws_rx_t ws_rx = {
