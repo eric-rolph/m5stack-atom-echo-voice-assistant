@@ -33,7 +33,9 @@ Firmware that turns an [M5Stack ATOM Echo](https://docs.m5stack.com/en/atom/atom
 When it starts, the device joins Wi-Fi, connects to OpenAI and says hello. Speak after it finishes. It can't hear you while it talks.
 
 > [!NOTE]
-> The model, `gpt-realtime-mini`, is set in [`main/main.c`](main/main.c). OpenAI plans to [shut it down on 20 January 2027](https://developers.openai.com/api/docs/deprecations) and names `gpt-realtime-2.1-mini` as its replacement. To switch, change the model in the `.uri` line, then build and flash again.
+> **If you flashed your device before 23 December 2026, build and flash it again.** The old firmware uses `gpt-realtime-mini`, which OpenAI plans to [shut down on 20 January 2027](https://developers.openai.com/api/docs/deprecations).
+>
+> The firmware now uses its replacement, `gpt-realtime-2.1-mini`, set in [`main/main.c`](main/main.c). It builds, but it hasn't been tried on a real device yet.
 
 ## If something goes wrong
 

@@ -511,7 +511,7 @@ void app_main(void)
 
     // Configure WebSocket to OpenAI
     esp_websocket_client_config_t ws_cfg = {
-        .uri = "wss://api.openai.com/v1/realtime?model=gpt-realtime-mini",
+        .uri = "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini",
         .crt_bundle_attach = esp_crt_bundle_attach,
         .buffer_size = 8192,
         .network_timeout_ms = 30000,
