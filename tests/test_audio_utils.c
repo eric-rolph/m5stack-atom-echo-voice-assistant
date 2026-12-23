@@ -259,6 +259,39 @@ static void test_wifi_backoff_bounded(void) {
     assert(atom_echo_wifi_backoff_ms(UINT32_MAX) == 30000U);
 }
 
+static void test_clock_event(void) {
+    char out[512];
+    struct tm local;
+    memset(&local, 0, sizeof(local));
+    local.tm_year = 2026 - 1900;
+    local.tm_mon = 11;
+    local.tm_mday = 23;
+    local.tm_wday = 3;
+    local.tm_hour = 13;
+    local.tm_min = 5;
+
+    size_t len = atom_echo_format_clock_event(out, sizeof(out), &local);
+    assert(len > 0 && len == strlen(out));
+    assert(atom_echo_json_type_equals(out, "conversation.item.create"));
+    assert(strstr(out, "\"role\":\"system\"") != NULL);
+    assert(strstr(out, "\"type\":\"input_text\"") != NULL);
+    assert(strstr(out, "Wednesday, 23 December 2026, 13:05") != NULL);
+    assert(strcmp(out + len - 5, "\"}]}}") == 0);
+
+    /* Exact fit works, one byte less is refused and leaves an empty string */
+    char exact[512];
+    assert(atom_echo_format_clock_event(exact, len + 1, &local) == len);
+    assert(strcmp(exact, out) == 0);
+    assert(atom_echo_format_clock_event(exact, len, &local) == 0 && exact[0] == '\0');
+
+    /* Nothing is sent before the clock is set */
+    local.tm_year = 1970 - 1900;
+    assert(atom_echo_format_clock_event(out, sizeof(out), &local) == 0 && out[0] == '\0');
+    assert(atom_echo_format_clock_event(out, sizeof(out), NULL) == 0);
+    assert(atom_echo_format_clock_event(NULL, 10, &local) == 0);
+    assert(atom_echo_format_clock_event(out, 0, &local) == 0);
+}
+
 int main(void) {
     test_pcm_mono_to_stereo_gain_and_clamping();
     test_pcm_extreme_gain_and_edge_cases();
@@ -272,6 +305,7 @@ int main(void) {
     test_ws_rx_invalid_inputs_and_reset();
     test_extract_json_type_exact_matching();
     test_wifi_backoff_bounded();
+    test_clock_event();
     printf("All M5Stack ATOM Echo host C unit tests passed!\n");
     return 0;
 }

@@ -2,6 +2,8 @@
 #include <string.h>
 #include <stdbool.h>
 #include <stdatomic.h>
+#include <stdlib.h>
+#include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
@@ -9,6 +11,7 @@
 #include "esp_system.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
+#include "esp_netif_sntp.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
@@ -41,6 +44,7 @@ static esp_timer_handle_t s_wifi_reconnect_timer = NULL;
 static atomic_bool ws_connected = false;
 static atomic_bool is_speaking = false;
 static atomic_bool spk_drain_pending = false;
+static atomic_bool clock_due = false;
 static SemaphoreHandle_t ws_send_mutex = NULL;
 static SemaphoreHandle_t i2s_mutex = NULL;
 static esp_timer_handle_t s_spk_drain_timer = NULL;
@@ -266,6 +270,37 @@ static int ws_send_text_locked(const char *data, size_t len, TickType_t timeout_
     return sent;
 }
 
+static void clock_start(void)
+{
+    setenv("TZ", CONFIG_LOCAL_TIMEZONE, 1);
+    tzset();
+    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    esp_err_t err = esp_netif_sntp_init(&config);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not start the clock: %s", esp_err_to_name(err));
+    }
+}
+
+// Tell the model the date and time when a session opens and each time the user starts
+// speaking, so that it arrives just before the question. Only the audio task may call
+// this: it shares json_buf.
+static void clock_send_if_due(void)
+{
+    if (!atomic_exchange(&clock_due, false)) {
+        return;
+    }
+    time_t now = time(NULL);
+    struct tm local;
+    localtime_r(&now, &local);
+    size_t len = atom_echo_format_clock_event(json_buf, sizeof(json_buf), &local);
+    if (len == 0 || ws_send_text_locked(json_buf, len, pdMS_TO_TICKS(WS_AUDIO_SEND_TIMEOUT_MS)) < 0) {
+        atomic_store(&clock_due, true); // clock not set yet, or not sent: try again later
+        return;
+    }
+    ESP_LOGI(TAG, "Sent the date and time: %04d-%02d-%02d %02d:%02d",
+             local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min);
+}
+
 static bool json_type_matches(const char *type_start, size_t type_len, const char *expected)
 {
     size_t expected_len = strlen(expected);
@@ -281,6 +316,7 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
         case WEBSOCKET_EVENT_CONNECTED:
             ESP_LOGI(TAG, "WEBSOCKET_EVENT_CONNECTED");
             atom_echo_ws_rx_reset(&ws_rx);
+            atomic_store(&clock_due, true);
             {
                 const char* initial_greeting = "{\"type\":\"response.create\",\"response\":{\"instructions\":\"Greet the user warmly and introduce yourself as their ATOM Echo Voice Assistant. Say you are ready to help.\"}}";
                 if (!ws_send_mutex || xSemaphoreTake(ws_send_mutex, pdMS_TO_TICKS(WS_CTRL_SEND_TIMEOUT_MS)) == pdTRUE) {
@@ -407,6 +443,8 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
                                 atomic_store(&spk_drain_pending, true);
                             }
                         }
+                    } else if (json_type_matches(event_type, event_type_len, "input_audio_buffer.speech_started")) {
+                        atomic_store(&clock_due, true);
                     }
                 }
             }
@@ -438,6 +476,7 @@ void audio_record_task(void *pvParameters)
         }
 
         if (atomic_load(&ws_connected) && !atomic_load(&is_speaking)) {
+            clock_send_if_due();
             esp_err_t err = ESP_FAIL;
             bytes_read = 0;
             if (!i2s_mutex || xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -502,6 +541,7 @@ void app_main(void)
     ESP_ERROR_CHECK(ret);
 
     wifi_init_sta();
+    clock_start();
 
     // Init Audio in Mic Mode
     audio_init_mic();

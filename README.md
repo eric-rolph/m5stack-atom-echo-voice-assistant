@@ -23,7 +23,7 @@ Firmware that turns an [M5Stack ATOM Echo](https://docs.m5stack.com/en/atom/atom
    idf.py menuconfig
    ```
 
-2. Under **M5Stack ATOM Echo Configuration**, set the Wi-Fi SSID, Wi-Fi password and OpenAI API key. They are saved in `sdkconfig`, which Git ignores. Never commit that file.
+2. Under **M5Stack ATOM Echo Configuration**, set the Wi-Fi SSID, Wi-Fi password and OpenAI API key. Set **Local time zone** too, or the assistant answers in UTC. They are saved in `sdkconfig`, which Git ignores. Never commit that file.
 3. Build, flash and watch the log:
 
    ```bash
@@ -66,6 +66,7 @@ The ATOM Echo has 320 KB of internal SRAM and no external PSRAM, which shapes ev
 - **Shared `GPIO33`:** this pin is both the microphone clock and the speaker word-select. The firmware runs half-duplex, which means it listens or speaks but never both. It rebuilds the I2S channel at each switch.
 - **Fixed buffers:** WebSocket receive (`40 KB`), Base64 decoding (`30 KB`), stereo conversion (`8 KB`) and microphone capture (`2 KB`) are set aside at build time. This avoids heap fragmentation and TLS out-of-memory failures.
 - **Audio:** 24 kHz, 16-bit PCM both ways. Replies arrive as Base64 chunks (`response.output_audio.delta`), and mono becomes stereo for the NS4168 amplifier. A ring of 12 DMA descriptors with `512` frames each absorbs network jitter.
+- **Date and time:** the board gets the time from `pool.ntp.org` and tells the model when a session opens and each time you start speaking.
 - **Reconnecting:** it restores dropped Wi-Fi and WebSocket connections by itself, and greets you again each time it connects.
 
 ## Host unit tests
